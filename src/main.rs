@@ -1,3 +1,3 @@
 fn main() {
-    _bver::run();
+    std::process::exit(_bver::run());
 }
