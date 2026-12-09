@@ -11,6 +11,60 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
 
+/// Read-only review of the actual edits, including generated lockfiles.
+pub fn review_diff(diff: &str) -> io::Result<bool> {
+    enable_raw_mode()?;
+    let result = (|| {
+        stdout().execute(EnterAlternateScreen)?;
+        let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
+        let lines: Vec<Line> = diff.lines().map(|line| {
+            let color = if line.starts_with('+') { Color::Green }
+                else if line.starts_with('-') { Color::Red }
+                else { Color::Reset };
+            Line::styled(line.to_owned(), Style::default().fg(color))
+        }).collect();
+        let mut offset = 0usize;
+        let mut horizontal = 0u16;
+        loop {
+            let height = terminal.size()?.height.saturating_sub(3).max(1) as usize;
+            offset = offset.min(lines.len().saturating_sub(height));
+            terminal.draw(|frame| {
+                let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(frame.area());
+                frame.render_widget(
+                    Paragraph::new(lines.iter().skip(offset).take(height).cloned().collect::<Vec<_>>())
+                        .scroll((0, horizontal))
+                        .block(Block::bordered().title(" Review version and hook changes ")),
+                    chunks[0],
+                );
+                frame.render_widget(Paragraph::new(
+                    " ↑↓/jk PgUp/PgDn: scroll │ ←→: horizontal │ Enter: continue │ q/Esc: cancel and restore "
+                ), chunks[1]);
+            })?;
+            if let Event::Key(key) = event::read()? {
+                if key.kind != KeyEventKind::Press { continue; }
+                match key.code {
+                    KeyCode::Enter => return Ok(true),
+                    KeyCode::Esc | KeyCode::Char('q') => return Ok(false),
+                    KeyCode::Down | KeyCode::Char('j') => offset = offset.saturating_add(1),
+                    KeyCode::Up | KeyCode::Char('k') => offset = offset.saturating_sub(1),
+                    KeyCode::PageDown => offset = offset.saturating_add(height),
+                    KeyCode::PageUp => offset = offset.saturating_sub(height),
+                    KeyCode::Home => offset = 0,
+                    KeyCode::End => offset = lines.len().saturating_sub(height),
+                    KeyCode::Left => horizontal = horizontal.saturating_sub(4),
+                    KeyCode::Right => horizontal = horizontal.saturating_add(4),
+                    _ => {}
+                }
+            }
+        }
+    })();
+    let raw = disable_raw_mode();
+    let screen = stdout().execute(LeaveAlternateScreen).map(|_| ());
+    raw?;
+    screen?;
+    result
+}
+
 /// A proposed change to a file
 #[derive(Clone)]
 pub struct ProposedChange {

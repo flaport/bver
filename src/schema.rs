@@ -15,6 +15,17 @@ pub struct Config {
     pub git: GitConfig,
     #[serde(default, rename = "file")]
     pub files: Vec<FileConfig>,
+    /// Commands run after applying version edits, before pre-commit and Git.
+    #[serde(default, rename = "hook", skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<HookConfig>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct HookConfig {
+    /// Executable and arguments, without implicit shell interpretation.
+    pub command: Vec<String>,
+    /// Generated files to review, restore on cancellation, and stage.
+    pub files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -171,9 +171,25 @@ fn git_add_all() -> Result<(), String> {
 fn git_add_files(paths: &[&Path]) -> Result<(), String> {
     for path in paths {
         let path_str = path.to_str().ok_or_else(|| format!("Invalid path: {:?}", path))?;
-        git(&["add", path_str])?;
+        git(&["add", "--", path_str])?;
     }
     Ok(())
+}
+
+/// Selective commits must not sweep in unrelated changes already in the index.
+pub fn check_index(config: &GitConfig) -> Result<(), String> {
+    if !config.has(Action::Commit) || config.has(Action::AddAll) {
+        return Ok(());
+    }
+    let status = Command::new("git")
+        .args(["diff", "--cached", "--quiet", "--exit-code"])
+        .status()
+        .map_err(|e| format!("Failed to check Git index: {e}"))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err("Unrelated staged changes exist; commit or unstage them before bumping".into()),
+        _ => Err("Could not check Git index".into()),
+    }
 }
 
 fn git_commit(msg: &str) -> Result<(), String> {

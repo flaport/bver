@@ -3,7 +3,8 @@ use std::path::Path;
 
 use crate::cast::cast_version;
 use crate::finders::find_project_root;
-use crate::git::{maybe_run_pre_commit, run_git_actions};
+use crate::git::{check_index, maybe_run_pre_commit, run_git_actions};
+use crate::hooks::{self, Snapshot};
 use crate::schema::{Config, FileKind, OnInvalidVersion};
 use crate::tui::{select_changes, ProposedChange};
 use crate::version::validate_version;
@@ -30,6 +31,8 @@ fn pretty_path(path: &Path) -> String {
 }
 
 pub fn bump_version(config: &Config, target: &str, force: bool, yes: bool) -> Result<(), String> {
+    config.git.validate()?;
+    check_index(&config.git)?;
     let current_version = config
         .current_version
         .as_ref()
@@ -42,6 +45,7 @@ pub fn bump_version(config: &Config, target: &str, force: bool, yes: bool) -> Re
     };
     let context_lines = config.context_lines.unwrap_or(DEFAULT_CONTEXT_LINES);
     let project_root = find_project_root().ok_or("Could not find project root")?;
+    hooks::validate(&config.hooks, &project_root)?;
 
     let default_kind = config.default_kind;
 
@@ -87,24 +91,40 @@ pub fn bump_version(config: &Config, target: &str, force: bool, yes: bool) -> Re
         return Ok(());
     }
 
-    println!("Applying {} change(s)...", selected.len());
-    for change in &selected {
-        apply_change(change)?;
+    let snapshot = Snapshot::capture(
+        selected.iter().map(|c| c.path.clone()).chain(
+            config.hooks.iter().flat_map(|hook| &hook.files).map(|file| project_root.join(file))
+        )
+    )?;
+    let prepared = (|| {
+        println!("Applying {} change(s)...", selected.len());
+        for change in &selected {
+            apply_change(change)?;
+        }
+        hooks::run(&config.hooks, &project_root)?;
+        maybe_run_pre_commit(config.git.run_pre_commit)?;
+        check_index(&config.git)?;
+        if !yes && !config.hooks.is_empty() {
+            let diff = snapshot.diff(&project_root)?;
+            return crate::tui::review_diff(&diff).map_err(|e| format!("TUI error: {e}"));
+        }
+        Ok(true)
+    })();
+    match prepared {
+        Ok(true) => {}
+        result => {
+            snapshot.restore()?;
+            result?;
+            println!("Cancelled; restored version files and declared hook outputs.");
+            return Ok(());
+        }
     }
-
-    // Validate git config before running any git operations
-    config.git.validate()?;
-
-    // Run pre-commit hooks if configured
-    maybe_run_pre_commit(config.git.run_pre_commit)?;
-
-    // Collect unique changed file paths
-    let changed_files: Vec<&std::path::Path> = selected
-        .iter()
-        .map(|c| c.path.as_path())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let paths = snapshot.changed_files()?;
+    let changed_files: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+    if changed_files.is_empty() {
+        println!("No changes to commit.");
+        return Ok(());
+    }
 
     // Run git actions if configured
     run_git_actions(&config.git, current_version, &new_version, force, &changed_files)?;

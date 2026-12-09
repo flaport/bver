@@ -1,8 +1,8 @@
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn cli(args: Vec<String>) {
-    crate::run_from_args(args);
+fn cli(args: Vec<String>) -> i32 {
+    crate::run_from_args(args)
 }
 
 #[pymodule]

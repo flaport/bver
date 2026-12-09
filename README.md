@@ -11,6 +11,7 @@
 - **Automatic version casting**: Convert between version formats when needed (e.g., `1.2.3a1` to `1.2.3-alpha.1`)
 - **Interactive TUI**: Review and selectively apply version changes with a terminal UI
 - **Git integration**: Automatic commits, tags, and pushes
+- **Post-bump hooks**: Refresh lockfiles, review the resulting diff, and commit only declared outputs
 - **Pre-commit hook support**: Run pre-commit hooks before committing version bumps
 - **Flexible configuration**: Configure via `bver.toml`, `pyproject.toml`, `package.json`, or `Cargo.toml`
 
@@ -87,7 +88,7 @@ default-kind = "any"           # any | simple | python | semver
 on-invalid-version = "error"   # error | cast
 
 [git]
-action = "commit-and-tag"      # disabled | commit | commit-and-tag | commit-tag-and-push
+actions = ["commit", "tag"]    # add-all | branch | commit | tag | push | pr
 run-pre-commit = "when-present" # enabled | disabled | when-present
 tag-template = "{new-version}" # Template for git tag name
 commit-template = "Bump version from {current-version} to {new-version}"
@@ -120,7 +121,7 @@ Example: `tag-template = "v{new-version}"` produces tags like `v1.2.3`.
 version = "1.2.3"
 
 [tool.bver.git]
-action = "commit-tag-and-push"
+actions = ["commit", "tag", "push"]
 
 [[tool.bver.file]]
 src = "src/mypackage/__init__.py"
@@ -134,7 +135,7 @@ kind = "python"
   "version": "1.2.3",
   "bver": {
     "git": {
-      "action": "commit-and-tag"
+      "actions": ["commit", "tag"]
     },
     "file": [
       { "src": "src/version.ts", "kind": "semver" }
@@ -150,7 +151,7 @@ kind = "python"
 version = "1.2.3"
 
 [package.metadata.bver.git]
-action = "commit-and-tag"
+actions = ["commit", "tag"]
 
 [[package.metadata.bver.file]]
 src = "src/lib.rs"
@@ -187,16 +188,75 @@ When bumping versions, an interactive TUI shows proposed changes:
 | `Enter` | Apply selected changes |
 | `q`/`Esc` | Cancel |
 
+## Post-bump hooks
+
+Commands run from the project root after the selected version edits are applied,
+before pre-commit checks and Git actions. Commands are argument arrays, without
+implicit shell expansion. Only run configurations you trust: hooks execute code.
+
+```toml
+# In pyproject.toml; use [[hook]] in a standalone bver.toml.
+[[tool.bver.hook]]
+command = ["cargo", "update", "--offline", "-p", "my-app"]
+files = ["Cargo.lock"]
+
+[[tool.bver.hook]]
+command = ["uv", "lock"]
+files = ["uv.lock"]
+
+[tool.bver.git]
+actions = ["commit", "tag", "push"]
+tag-template = "v{new-version}"
+```
+
+Declare every generated file in `files`. These must be relative project paths,
+without symlinks. Hook outputs are not searched for version strings. They are
+included in the review and staged only when changed. Unrelated unstaged files
+are left out; an existing staged change is refused unless `add-all` is explicit.
+
+Interactive mode is the default. First select the proposed version replacements.
+After hooks and pre-commit checks finish, a second, scrollable diff shows the actual
+version edits and declared outputs. Press Enter to continue to the configured Git
+actions, or q/Esc to restore these files to their pre-bump contents (including any
+pre-existing unstaged edits). A failed hook also restores these files and stops
+before committing, tagging or pushing. Failed commands return a nonzero exit code.
+Hook side effects outside the declared files cannot be rolled back. Git failures
+after confirmation leave applied files and any completed Git operations intact.
+
+Use `bver bump patch --yes` only to explicitly skip both review screens.
+For the final diff, use arrows/j/k or PageUp/PageDown to scroll, Home/End to jump,
+and left/right to see long lines. Generated changes are approved together rather
+than individually, so a lockfile cannot be partially accepted.
+
 ## Git Actions
 
-| Setting | Behavior |
-|---------|----------|
-| `disabled` | No git operations |
-| `commit` | Stage all + commit |
-| `commit-and-tag` | Stage all + commit + annotated tag |
-| `commit-tag-and-push` | Stage all + commit + tag + push + push tag |
+`actions` is a list; `actions = []` disables Git operations. Actions execute in
+this order regardless of their order in the list:
 
+| Action | Behavior |
+|--------|----------|
+| `branch` | Create the branch named by `branch-template` (default `release/{new-version}`) |
+| `add-all` | Explicitly stage all working-tree changes |
+| `commit` | Stage selected version files and changed hook outputs, then commit |
+| `tag` | Create an annotated tag |
+| `push` | Push the branch and, when configured, its tag |
+| `pr` | Open a PR using `gh` |
+
+Without `add-all`, commits are limited to the selected files and declared hook
+outputs. `tag` and `push` require `commit`; `pr` requires `branch` and `push`;
+`branch` cannot be combined with `tag`. The default actions remain
+`["add-all", "commit", "tag"]`; configure selective staging explicitly as above.
 Use `--force` to overwrite existing tags and force push.
+
+## Development checks
+
+```sh
+cargo test
+cargo clippy --all-targets --all-features -- -D warnings
+# On macOS/Linux, exercise both terminal review screens in disposable repos:
+cargo build
+python3 -m unittest discover -s tests
+```
 
 ## A note on AI
 

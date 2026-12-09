@@ -3,3 +3,5 @@ dist/
 wheelhouse/
 *.so
 *.pyd
+__pycache__/
+*.pyc
